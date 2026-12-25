@@ -1,0 +1,30 @@
+[package]
+name = "rashad-voice"
+version = "0.1.0"
+edition = "2021"
+description = "Personal NeuTTS Mini 1 voice app: clone my voice, speak English, offline"
+license = "LicenseRef-NeuTTS-Open-1.1"
+
+[[bin]]
+name = "RashadVoice"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.32"
+egui = "0.32"
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
+rfd = "0.15"
+hound = "3.5"
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
