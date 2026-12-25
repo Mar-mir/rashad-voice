@@ -1,0 +1,109 @@
+name: Build Windows installer
+
+# Manual runs and version tags only: the model download needs the
+# HF_TOKEN repository secret, so nothing runs before it exists.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  # Pinned upstream runtime + model revision this app was built against.
+  NEUTTS_COMMIT: 508ae30ef672c0c523365d1671fbbd29851ada4d
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Check out the app
+        uses: actions/checkout@v4
+
+      - name: Check out the NeuTTS runtime
+        uses: actions/checkout@v4
+        with:
+          repository: neuphonic/neutts
+          ref: ${{ env.NEUTTS_COMMIT }}
+          path: vendor/neutts
+          submodules: recursive
+
+      - name: Download the model (backbone, decoder, voice encoder)
+        shell: bash
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::HF_TOKEN secret is missing. Add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          bash vendor/neutts/runtime/scripts/get_models.sh --cpu-only --cloning stage/models
+
+      - name: Build the NeuTTS runtime (shared library, no telemetry)
+        shell: pwsh
+        run: |
+          cmake -S vendor/neutts/runtime -B build/neutts -A x64 -T ClangCL `
+            -DNEUTTS_SHARED=ON -DNEUTTS_TELEMETRY_DEFAULT=0 -DNEUTTS_JAPANESE=OFF
+          cmake --build build/neutts --config Release -j 4
+          if (-not (Test-Path build/neutts/Release/neutts.dll)) {
+            Get-ChildItem -Recurse build/neutts -Filter neutts.dll
+            throw "neutts.dll was not built"
+          }
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Generate the icon
+        shell: pwsh
+        run: python tools/make_icon.py
+
+      - name: Build the app
+        shell: pwsh
+        env:
+          NEUTTS_LIB_DIR: ${{ github.workspace }}\build\neutts\Release
+        run: cargo build --release
+
+      - name: Stage the install folder
+        shell: pwsh
+        run: |
+          $stage = "stage/RashadVoice"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target/release/RashadVoice.exe $stage
+          Copy-Item build/neutts/Release/neutts.dll $stage
+          Copy-Item -Recurse stage/models "$stage/models"
+          Copy-Item -Recurse build/neutts/neutts-data "$stage/models/neutts-data"
+          New-Item -ItemType Directory -Force "$stage/voices" | Out-Null
+          Copy-Item vendor/neutts/neutts/voices/amelia.mtv "$stage/voices"
+          Copy-Item vendor/neutts/neutts/voices/oscar.mtv "$stage/voices"
+          New-Item -ItemType Directory -Force "$stage/licenses" | Out-Null
+          Copy-Item vendor/neutts/LICENSE "$stage/licenses/NeuTTS-LICENSE.txt"
+          Copy-Item vendor/neutts/THIRD_PARTY_NOTICES.md "$stage/licenses"
+          Copy-Item vendor/neutts/runtime/THIRD_PARTY_NOTICES.md "$stage/licenses/runtime-THIRD_PARTY_NOTICES.md" -ErrorAction SilentlyContinue
+          Copy-Item README.md $stage
+          Get-ChildItem -Recurse $stage | Measure-Object Length -Sum
+
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
+          }
+          iscc installer\RashadVoice.iss
+          Get-ChildItem dist
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: RashadVoice-Setup
+          path: dist/RashadVoice-Setup.exe
+          if-no-files-found: error
+
+      - name: Publish a release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/RashadVoice-Setup.exe
+          generate_release_notes: true
