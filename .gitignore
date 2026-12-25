@@ -1,0 +1,11 @@
+/target
+/vendor
+/build
+/stage
+/dist
+assets/icon.png
+assets/icon.ico
+*.gguf
+*.mtv
+.env
+/stage-test
