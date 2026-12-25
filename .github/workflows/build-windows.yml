@@ -29,16 +29,38 @@ jobs:
           path: vendor/neutts
           submodules: recursive
 
+      # Not get_models.sh: it passes the token to curl via bash process
+      # substitution, which the Windows runner's curl.exe cannot read.
       - name: Download the model (backbone, decoder, voice encoder)
-        shell: bash
+        shell: pwsh
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          if [ -z "$HF_TOKEN" ]; then
-            echo "::error::HF_TOKEN secret is missing. Add it in Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-          bash vendor/neutts/runtime/scripts/get_models.sh --cpu-only --cloning stage/models
+          if (-not $env:HF_TOKEN) {
+            throw "HF_TOKEN secret is missing. Add it in Settings -> Secrets and variables -> Actions."
+          }
+          $rev = "0d00c58515ae2063ef41a9781a64005a0bab6ed0"
+          $base = "https://huggingface.co/neuphonic/neutts-mini-1/resolve/$rev"
+          $headers = @{ Authorization = "Bearer $env:HF_TOKEN" }
+          New-Item -ItemType Directory -Force stage/models | Out-Null
+          $files = @("config.json", "SHA256SUMS",
+                     "neutts-backbone-q8_0.gguf",
+                     "neutts-decoder-q8_0.gguf",
+                     "neutts-voice-encoder-q8_0.gguf")
+          foreach ($f in $files) {
+            Invoke-WebRequest -Uri "$base/$f" -Headers $headers -OutFile "stage/models/$f"
+            Write-Host "downloaded $f"
+          }
+          foreach ($line in Get-Content stage/models/SHA256SUMS) {
+            $want, $path = $line -split '\s+', 2
+            $path = $path.TrimStart('*')
+            if ($files -contains $path) {
+              $got = (Get-FileHash "stage/models/$path" -Algorithm SHA256).Hash.ToLower()
+              if ($got -ne $want) { throw "$path checksum mismatch" }
+              Write-Host "verified $path"
+            }
+          }
+          Get-ChildItem stage/models
 
       - name: Build the NeuTTS runtime (shared library, no telemetry)
         shell: pwsh
